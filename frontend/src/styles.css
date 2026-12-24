@@ -2155,6 +2155,28 @@ progress::-moz-progress-bar {
   font-size: 12px;
   color: #acb5be;
 }
+.sandbox-notice {
+  background: rgba(25, 32, 41, 0.72);
+  border: 1px solid #1c252f;
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 20px;
+}
+.sandbox-notice .login-code {
+  margin-bottom: 10px;
+}
+.sandbox-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #e6edf2;
+}
+.sandbox-copy {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #acb5be;
+}
 /* Responsive layout */
 @media (min-width: 1600px) {
   .workspace {

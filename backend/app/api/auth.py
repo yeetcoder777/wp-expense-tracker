@@ -1,14 +1,15 @@
 """Dashboard session endpoints and the common financial API identity dependency."""
 
 import hmac
-from urllib.parse import urlsplit
+import re
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.database import get_db
-from app.schemas.dashboard_auth import AccountRead, LoginChallengeRead, LoginComplete, LoginStart
+from app.schemas.dashboard_auth import AccountRead, AuthConfigRead, LoginChallengeRead, LoginComplete, LoginStart
 from app.services import dashboard_auth_service as auth
 
 router = APIRouter(prefix="/api/auth", tags=["dashboard accounts"])
@@ -51,6 +52,19 @@ def require_dashboard_user(
         return account.whatsapp_user_id
     except auth.DashboardAuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/config", response_model=AuthConfigRead)
+def auth_config():
+    code = (settings.twilio_sandbox_join_code or "").strip()
+    bot = (settings.twilio_whatsapp_from or "").removeprefix("whatsapp:")
+    if not code or not re.fullmatch(r"\+[1-9]\d{6,14}", bot):
+        return AuthConfigRead()
+    command = code if code.lower().startswith("join ") else f"join {code}"
+    return AuthConfigRead(
+        sandbox_join_command=command,
+        sandbox_whatsapp_url="https://wa.me/" + bot[1:] + "?" + urlencode({"text": command}),
+    )
 
 
 @router.get("/me", response_model=AccountRead)

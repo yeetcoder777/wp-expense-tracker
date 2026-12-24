@@ -419,6 +419,24 @@ class WebhookRegressionTests(unittest.TestCase):
             self.assertIn("no pending transaction", valid.text)
         self.assertEqual(self.client.post("/webhook/whatsapp", data={}).status_code, 422)
 
+    def test_auth_config_exposes_sandbox_join_only_when_configured(self):
+        with patch.object(settings, "twilio_sandbox_join_code", None):
+            res = self.client.get("/api/auth/config")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json(), {"sandbox_join_command": None, "sandbox_whatsapp_url": None})
+
+        with patch.object(settings, "twilio_sandbox_join_code", "alpha-beta"), \
+                patch.object(settings, "twilio_whatsapp_from", "whatsapp:+14155238886"):
+            res = self.client.get("/api/auth/config")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(
+                res.json(),
+                {
+                    "sandbox_join_command": "join alpha-beta",
+                    "sandbox_whatsapp_url": "https://wa.me/14155238886?text=join+alpha-beta",
+                },
+            )
+
 
 if __name__ == "__main__":
     try:

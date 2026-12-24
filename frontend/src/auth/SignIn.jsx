@@ -16,10 +16,21 @@ export default function SignIn() {
   const { accept, preview, message } = useAuth();
   const [phone, setPhone] = useState('');
   const [challenge, setChallenge] = useState(null);
+  const [sandbox, setSandbox] = useState(null);
+  const [sandboxCopied, setSandboxCopied] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    json('/api/auth/config', { signal: controller.signal })
+      .then((data) => {
+        if (data?.sandbox_whatsapp_url) setSandbox(data);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   useEffect(() => {
     if (!challenge) return;
     const controller = new AbortController();
@@ -131,7 +142,42 @@ export default function SignIn() {
               : 'Your own space for a clearer picture of your finances. Sign in securely with WhatsApp.'}
           </p>
           {!challenge ? (
-            <form onSubmit={start} className="form-stack">
+            <>
+              {sandbox && (
+                <div className="sandbox-notice">
+                  <p className="sandbox-title">Step 1 · First time here? Join the Sandbox</p>
+                  <p className="sandbox-copy">
+                    Send this once in WhatsApp before signing in (expires after 72h):
+                  </p>
+                  <div className="login-code">
+                    <code>{sandbox.sandbox_join_command}</code>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Copy sandbox join command"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(sandbox.sandbox_join_command);
+                          setSandboxCopied(true);
+                        } catch {
+                          setError('Select and copy the join command above, then send it in WhatsApp.');
+                        }
+                      }}
+                    >
+                      {sandboxCopied ? <Check size={17} /> : <Copy size={17} />}
+                    </button>
+                  </div>
+                  <a
+                    className="btn btn-secondary full-width"
+                    href={sandbox.sandbox_whatsapp_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <MessageCircle size={17} /> Join WhatsApp Sandbox
+                  </a>
+                </div>
+              )}
+              <form onSubmit={start} className="form-stack">
               <label htmlFor="phone">Your WhatsApp number</label>
               <div className="phone-input">
                 <MessageCircle size={19} />
@@ -155,6 +201,7 @@ export default function SignIn() {
                 Continue with WhatsApp <ArrowRight size={16} />
               </Button>
             </form>
+            </>
           ) : (
             <div className="login-approval">
               <div className="login-code">

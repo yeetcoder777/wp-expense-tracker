@@ -33,3 +33,8 @@ class LoginComplete(BaseModel):
 class AccountRead(BaseModel):
     account_id: str
     whatsapp_number: str
+
+
+class AuthConfigRead(BaseModel):
+    sandbox_join_command: str | None = None
+    sandbox_whatsapp_url: str | None = None
