@@ -49,11 +49,11 @@ def already_processed(db: Session, message_sid: str | None) -> bool:
     return bool(message_sid and db.get(ProcessedWebhook, message_sid))
 
 
-def claim_processed_webhook(db: Session, user_id: str, message_sid: str | None) -> bool:
-    if not message_sid:
-        return True
-    try:
+def commit_with_webhook_claim(db: Session, user_id: str, message_sid: str | None) -> bool:
+    """Commit pending DB work together with the ProcessedWebhook claim atomically."""
+    if message_sid:
         db.add(ProcessedWebhook(message_sid=message_sid, user_id=user_id))
+    try:
         db.commit()
         return True
     except IntegrityError:
@@ -63,24 +63,23 @@ def claim_processed_webhook(db: Session, user_id: str, message_sid: str | None) 
         raise
 
 
+def claim_processed_webhook(db: Session, user_id: str, message_sid: str | None) -> bool:
+    if not message_sid:
+        return True
+    return commit_with_webhook_claim(db, user_id, message_sid)
+
+
 def save_webhook_transactions(
     db: Session, user_id: str, transactions: Sequence[Transaction], message_sid: str | None,
 ) -> tuple[list[TransactionDB], bool]:
     if already_processed(db, message_sid):
         return [], True
-    try:
-        if message_sid:
-            db.add(ProcessedWebhook(message_sid=message_sid, user_id=user_id))
-        saved = [save_transaction(db, user_id, item, commit=False) for item in transactions]
-        db.commit()
-        for item in saved:
-            db.refresh(item)
-        return saved, False
-    except IntegrityError:
-        db.rollback()
-        if already_processed(db, message_sid):
-            return [], True
-        raise
+    saved = [save_transaction(db, user_id, item, commit=False) for item in transactions]
+    if not commit_with_webhook_claim(db, user_id, message_sid):
+        return [], True
+    for item in saved:
+        db.refresh(item)
+    return saved, False
 
 
 def record_reply(db, user_id, transactions, message_sid):
@@ -130,11 +129,11 @@ async def whatsapp_webhook(
             r"(?:amount|date|category|purpose)\b|"
             r"(?:set|create|update)\s+.+\bbudget\b)", Body.strip().lower(),
         ))
-        if changes_state and not claim_processed_webhook(db, From, MessageSid):
-            return xml_reply("That message was already processed.")
         for handler in (handle_transaction_command, handle_budget_command):
-            reply = handler(db, From, Body)
+            reply = handler(db, From, Body, commit=not changes_state)
             if reply is not None:
+                if changes_state and not commit_with_webhook_claim(db, From, MessageSid):
+                    return xml_reply("That message was already processed.")
                 return xml_reply(reply)
 
         pending_data = get_pending(db, From)

@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     jev_min_confidence: float = Field(default=0.6, ge=0, le=1, allow_inf_nan=False)
     jev_fallback_to_groq: bool = True
 
-    extraction_provider: Literal["groq", "gliner2"] = "groq"
+    extraction_provider: Literal["groq", "gliner2", "sie"] = "groq"
     gliner2_model_id: str = "fastino/gliner2-base-v1"
     gliner2_revision: str = "f9634218e53580c56edf0de97ca1a7d3f1c2354e"
     gliner2_local_files_only: bool = False
@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     gliner2_classification_threshold: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
     gliner2_num_threads: int = Field(default=4, ge=1, le=16)
     gliner2_fallback_to_groq: bool = False
+
+    sie_api_key: str | None = None
+    sie_base_url: str = "https://api.superlinked.com"
+    sie_model: str = "fastino/gliner2-base-v1"
+    sie_timeout_seconds: float = Field(default=4.0, gt=0, le=30, allow_inf_nan=False)
+    sie_max_retries: int = Field(default=1, ge=0, le=2)
+    sie_fallback_to_groq: bool = True
 
     database_url: str
 

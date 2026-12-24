@@ -12,13 +12,16 @@ services:
       - ./backend/.env
 
     environment:
-      EXTRACTION_PROVIDER: gliner2
-      GLINER2_LOCAL_FILES_ONLY: "false"
-      GLINER2_FALLBACK_TO_GROQ: "false"
-      HF_HOME: /models
+      EXTRACTION_PROVIDER: sie
+      SIE_TIMEOUT_SECONDS: "4"
+      SIE_MAX_RETRIES: "1"
+      SIE_FALLBACK_TO_GROQ: "true"
 
-    volumes:
-      - gliner-model-cache:/models
+    restart: unless-stopped
 
-volumes:
-  gliner-model-cache:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

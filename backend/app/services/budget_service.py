@@ -22,6 +22,8 @@ def evaluate_budget_alerts(
     db: Session,
     user_id: str,
     transaction: TransactionDB,
+    *,
+    commit: bool = True,
 ) -> list[str]:
     if transaction.transaction_type != "expense" or transaction.transaction_date is None:
         return []
@@ -84,6 +86,6 @@ def evaluate_budget_alerts(
                 f"({transaction.currency} {total:.2f} of {budget.amount:.2f})."
             )
 
-    if messages:
+    if messages and commit:
         db.commit()
     return messages

@@ -20,17 +20,23 @@ _DELETE_PATTERN = re.compile(
 )
 
 
-def handle_transaction_command(db: Session, user_id: str, message: str) -> str | None:
+def handle_transaction_command(
+    db: Session,
+    user_id: str,
+    message: str,
+    *,
+    commit: bool = True,
+) -> str | None:
     text = message.strip()
     normalized = text.lower().strip(" .!")
 
     if normalized in {"cancel", "cancel transaction", "discard", "stop", "never mind"}:
         had_pending = get_pending(db, user_id) is not None
-        clear_pending(db, user_id)
+        clear_pending(db, user_id, commit=commit)
         return "Cancelled the pending transaction." if had_pending else "There is no pending transaction to cancel."
 
     if normalized in {"undo", "undo last", "undo last transaction"}:
-        removed = delete_user_transaction(db, user_id)
+        removed = delete_user_transaction(db, user_id, commit=commit)
         if removed is None:
             return "There is no transaction to undo."
         return f"Undid transaction #{removed['id']} ({removed['currency']} {removed['amount']:.2f})."
@@ -42,6 +48,7 @@ def handle_transaction_command(db: Session, user_id: str, message: str) -> str |
             db,
             user_id,
             None if target == "last" else int(target),
+            commit=commit,
         )
         if removed is None:
             return "I couldn't find that transaction. Try 'recent transactions' to see IDs."
@@ -82,8 +89,11 @@ def handle_transaction_command(db: Session, user_id: str, message: str) -> str |
         except (InvalidOperation, ValueError) as exc:
             return f"That {field} value is invalid. Use YYYY-MM-DD for dates and a positive amount."
 
-        db.commit()
-        alerts = evaluate_budget_alerts(db, user_id, transaction)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+        alerts = evaluate_budget_alerts(db, user_id, transaction, commit=commit)
         reply = f"Updated transaction #{transaction.id}: {field} is now {value}."
         return reply + ("\n" + "\n".join(alerts) if alerts else "")
 

@@ -266,6 +266,22 @@ class WebhookRegressionTests(unittest.TestCase):
         self.assertIsNotNone(self.row(second))
         self.assertEqual(self.count(), 1)
 
+    def test_failed_command_does_not_consume_message_sid(self):
+        transaction_id = self.seed()
+        sid = "SM" + uuid4().hex
+        with patch("app.api.webhook.handle_transaction_command", side_effect=RuntimeError("db failure")):
+            failed = self.client.post(
+                "/webhook/whatsapp",
+                data={"From": self.sender, "Body": "undo last", "MessageSid": sid},
+            )
+        self.assertEqual(failed.status_code, 200)
+        self.assertIn("couldn't process", failed.text)
+        self.assertIsNotNone(self.row(transaction_id))
+        retried = self.send_message("undo last", sid=sid)
+        self.assertIn("Undid", retried)
+        self.assertIsNone(self.row(transaction_id))
+        self.assertIn("already processed", self.send_message("undo last", sid=sid))
+
     def test_other_users_cannot_edit_or_delete_records(self):
         transaction_id = self.seed()
         other = "whatsapp:+10000000001"

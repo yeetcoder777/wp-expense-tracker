@@ -52,7 +52,13 @@ def _spent(db: Session, user_id: str, category: str, currency: str) -> Decimal:
     return value if isinstance(value, Decimal) else Decimal(str(value))
 
 
-def handle_budget_command(db: Session, user_id: str, message: str) -> str | None:
+def handle_budget_command(
+    db: Session,
+    user_id: str,
+    message: str,
+    *,
+    commit: bool = True,
+) -> str | None:
     text = message.strip().rstrip("?.!")
     normalized = text.lower()
 
@@ -100,7 +106,10 @@ def handle_budget_command(db: Session, user_id: str, message: str) -> str | None
                 amount=amount,
                 currency=currency,
             ))
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         label = "overall" if category in {"overall", "all"} else category
         return f"Monthly {label} budget set to {currency} {amount:.2f}."
 

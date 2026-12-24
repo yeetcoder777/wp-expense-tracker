@@ -30,3 +30,6 @@ frontend/dist/
 !backend/.env.example
 !frontend/.env.example
 backend/logs/
+
+
+context.md

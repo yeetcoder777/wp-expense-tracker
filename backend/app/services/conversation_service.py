@@ -21,6 +21,8 @@ def save_pending(
     user_id: str,
     transaction: Transaction,
     pending_field: str,
+    *,
+    commit: bool = True,
 ):
     existing = (
         db.query(ConversationState)
@@ -44,7 +46,10 @@ def save_pending(
 
         db.add(state)
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def get_pending(
@@ -79,6 +84,8 @@ def get_pending(
 def clear_pending(
     db: Session,
     user_id: str,
+    *,
+    commit: bool = True,
 ):
     state = (
         db.query(ConversationState)
@@ -88,4 +95,7 @@ def clear_pending(
 
     if state:
         db.delete(state)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()

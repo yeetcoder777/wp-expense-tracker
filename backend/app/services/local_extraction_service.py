@@ -2,33 +2,23 @@
 
 import logging
 import math
-import re
-from datetime import datetime, time
-from decimal import Decimal
 from threading import Lock
 
 from app.config import settings
 from app.schemas.transaction import Transaction
-from app.services.date_service import get_today, IST
+from app.services.date_service import get_today
+from app.services.extraction_normalization import (
+    CATEGORY_DESCRIPTIONS,
+    normalize_amount as _normalize_amount,
+    split_transaction_segments,
+    validate_and_build_transaction,
+)
 
 logger = logging.getLogger("uvicorn.error")
 _load_lock = Lock()
 _inference_lock = Lock()
 _model = None
 _model_key = None
-
-CATEGORY_DESCRIPTIONS = {
-    "food": "Coffee, meals, groceries, restaurants.",
-    "transport": "Bus, train, taxi, Uber, fuel.",
-    "shopping": "Purchases of clothes or electronics.",
-    "bills": "Rent, electricity, internet, phone or subscriptions.",
-    "entertainment": "Movies, games, leisure.",
-    "health": "Doctors or medicines.",
-    "education": "School, courses, books.",
-    "salary": "Employment salary or wages received.",
-    "freelance": "Consulting or freelance income.",
-    "other": "Any transaction not described above.",
-}
 
 
 def load_local_model():
@@ -103,27 +93,6 @@ def _classification(result, name, choices):
     return label, confidence
 
 
-def _normalize_amount(value):
-    value = re.sub(r"(?i)\brs\.(?=\s|\d|$)", "", value)
-    normalized = re.sub(r"(?i)\b(?:INR|USD|EUR|GBP|rupees?|dollars?|euros?|pounds?|rs\.?)\b", "", value)
-    normalized = re.sub(r"[₹$€£,\s]", "", normalized)
-    if not re.fullmatch(r"\+?\d+(?:\.\d{1,2})?", normalized):
-        raise ValueError("Amount must be an explicit positive decimal")
-    return Decimal(normalized)
-
-
-def _date(value):
-    import dateparser
-
-    parsed = dateparser.parse(value, languages=["en"], settings={
-        "RELATIVE_BASE": datetime.combine(get_today(), time(12), tzinfo=IST),
-        "PREFER_DATES_FROM": "past", "DATE_ORDER": "DMY", "STRICT_PARSING": True,
-    })
-    if parsed is None:
-        raise ValueError("Could not resolve transaction date")
-    return parsed.date()
-
-
 def normalize_local_result(text: str, result: dict) -> Transaction:
     """Do not silently guess among multiple amounts, currencies, or dates."""
     if not isinstance(result, dict):
@@ -133,76 +102,36 @@ def normalize_local_result(text: str, result: dict) -> Transaction:
     purpose = _entities(text, result, "purpose")
     person = _entities(text, result, "person")
     currencies = _entities(text, result, "currency")
-    # Recover explicit date words even if the entity model misses their spans.
-    for match in re.finditer(r"\b(?:today|yesterday|tomorrow|\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", text, re.I):
-        if not any(item["start"] <= match.start() and item["end"] >= match.end() for item in dates):
-            dates.append({"text": match.group(), "start": match.start(), "end": match.end()})
+
     normalized_amounts = {_normalize_amount(item["text"]) for item in amounts}
     if len(normalized_amounts) != 1:
         raise ValueError("Expected one monetary amount per line")
-
-    # Identify extra bare amounts that the model might have missed. Dates are masked.
-    masked = list(text)
-    for entity in dates:
-        _date(entity["text"])
-        masked[entity["start"]:entity["end"]] = " " * (entity["end"] - entity["start"])
-    number_text = "".join(masked)
-    numbers = list(re.finditer(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])", number_text))
-    if len(numbers) != 1:
-        raise ValueError("Ambiguous numeric values; use one clear transaction per line")
     amount = normalized_amounts.pop()
-    if _normalize_amount(numbers[0].group()) != amount:
-        raise ValueError("Extracted amount does not match the message")
-    if re.search(r"(?:[-−]\s*\d|\d\s*(?:k|lakh|lakhs|crore|crores|thousand|million)\b)", number_text, re.I):
-        raise ValueError("Negative and abbreviated amounts need explicit positive values")
 
-    code_map = {"₹": "INR", "$": "USD", "€": "EUR", "£": "GBP", "rs": "INR", "rupee": "INR", "rupees": "INR",
-                "dollar": "USD", "dollars": "USD", "euro": "EUR", "euros": "EUR", "pound": "GBP", "pounds": "GBP"}
-    currency_codes = set()
-    for code in re.findall(r"\b([A-Z]{3})\s*(?=\d)|(?<=\d)\s*([A-Z]{3})\b", text):
-        explicit_code = next(part for part in code if part)
-        if explicit_code not in {"INR", "USD", "EUR", "GBP"}:
-            raise ValueError("Unsupported explicit currency")
-    for token in re.findall(r"[₹$€£]|\b(?:INR|USD|EUR|GBP|rs|rupees?|dollars?|euros?|pounds?)\b", text, re.I):
-        currency_codes.add(code_map.get(token.lower(), token.upper()))
-    for entity in currencies:
-        token = entity["text"].strip().lower().rstrip(".")
-        if token in code_map or token.upper() in {"INR", "USD", "EUR", "GBP"}:
-            currency_codes.add(code_map.get(token, token.upper()))
-        else:
-            raise ValueError("Unsupported explicit currency")
-    if len(currency_codes) > 1:
-        raise ValueError("Multiple currencies in one line")
-    day_values = {_date(item["text"]) for item in dates}
-    if len(day_values) > 1:
-        raise ValueError("Multiple dates in one transaction")
     kind, kind_confidence = _classification(result, "transaction_type", {"expense", "income"})
     if kind_confidence < settings.gliner2_classification_threshold:
         raise ValueError("Uncertain income versus expense")
     category, category_confidence = _classification(result, "category", CATEGORY_DESCRIPTIONS)
     if category_confidence < settings.gliner2_classification_threshold:
         category = "other"
-    if (kind == "income" and category not in {"salary", "freelance", "other"}) or (kind == "expense" and category in {"salary", "freelance"}):
-        category = "other"
-    purpose_text = purpose[0]["text"].strip() if purpose else None
-    if purpose_text and re.fullmatch(r"(?:spent|paid|received|earned|payment|money)", purpose_text, re.I):
-        purpose_text = None
-    person_text = person[0]["text"].strip() if person else None
-    if person_text and person_text.lower() in {"i", "me", "my", "myself", "we", "us", "our", "you"}:
-        person_text = None
-    return Transaction(
-        transaction_type=kind, amount=amount, currency=next(iter(currency_codes), "INR"),
-        purpose=purpose_text, person=person_text,
-        category=category, transaction_date=next(iter(day_values), get_today()),
+
+    return validate_and_build_transaction(
+        text,
+        amount=amount,
+        kind=kind,
+        category=category,
+        purpose=purpose[0]["text"] if purpose else None,
+        person=person[0]["text"] if person else None,
+        date_spans=[(item["start"], item["end"], item["text"]) for item in dates],
+        currency_tokens=[item["text"] for item in currencies],
+        today=get_today(),
     )
 
 
 def extract_local_transactions(message: str) -> list[Transaction]:
     import torch
 
-    segments = [item.strip() for item in re.split(r"[\r\n;]+", message) if item.strip()]
-    if not segments or len(segments) > 20 or any(len(item) > 500 for item in segments):
-        raise ValueError("Use up to 20 short transaction lines")
+    segments = split_transaction_segments(message)
     model = load_local_model()
     with _inference_lock, torch.inference_mode():
         schema = _schema(model)

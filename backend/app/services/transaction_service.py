@@ -44,7 +44,13 @@ def get_user_transaction(db: Session, user_id: str, transaction_id: int):
     return db.query(TransactionDB).filter_by(user_id=user_id, id=transaction_id).first()
 
 
-def delete_user_transaction(db: Session, user_id: str, transaction_id: int | None = None):
+def delete_user_transaction(
+    db: Session,
+    user_id: str,
+    transaction_id: int | None = None,
+    *,
+    commit: bool = True,
+):
     query = db.query(TransactionDB).filter_by(user_id=user_id)
     if transaction_id is not None:
         query = query.filter(TransactionDB.id == transaction_id)
@@ -57,7 +63,10 @@ def delete_user_transaction(db: Session, user_id: str, transaction_id: int | Non
     db.query(ImportedTransaction).filter_by(transaction_id=transaction.id).delete()
     db.query(RecurringExecution).filter_by(transaction_id=transaction.id).update({"transaction_id": None})
     db.delete(transaction)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return deleted
 
 
