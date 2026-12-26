@@ -13,7 +13,7 @@ You: Received 65000 INR salary
 You: How much did I spend this month?
 ```
 
-[Features](#features) · [Screenshots](#screenshots) · [Quick start](#quick-start-docker) · [Local development](#local-development) · [Architecture](#architecture)
+[Features](#features) · [Screenshots](#screenshots) · [Live app](https://wp-expense-tracker.onrender.com/) · [Local vs. SIE](#local-gliner2-vs-sie-serverless) · [Quick start](#quick-start-docker) · [Local development](#local-development) · [Architecture](#architecture)
 
 ## Features
 
@@ -96,9 +96,9 @@ require WhatsApp verification and cannot modify, import, or export real records.
 | Database | PostgreSQL / Supabase, SQLAlchemy |
 | Messaging | Twilio WhatsApp webhook, TwiML responses, outbound notifications |
 | Intent classification | Jev through TypeSafe SDK, or Groq |
-| Transaction extraction | Local GLiNER2 on CPU, or Groq |
+| Transaction extraction | SIE Serverless (`fastino/gliner2-base-v1`), Groq fallback, or optional local GLiNER2 |
 | Receipt reading | Groq vision, when configured |
-| Packaging | Multi-stage Docker build, Docker Compose, persistent model-cache volume |
+| Packaging | Multi-stage Docker build (slim by default; optional `INSTALL_LOCAL_GLINER2=true`), Docker Compose |
 
 ### AI with defined responsibilities
 
@@ -106,7 +106,7 @@ require WhatsApp verification and cannot modify, import, or export real records.
 - **Field extraction** identifies transaction details, including amount, type, and category.
 - **Pydantic validation and backend services** enforce supported values and business rules before persistence.
 - **SQL queries** calculate financial totals and reports. The model does not invent balances.
-- **Receipt vision** is a separate optional integration; local GLiNER2 is not an image reader.
+- **Receipt vision** is a separate optional integration; GLiNER2 (local or SIE) is not an image reader.
 
 Explicit correction and budget commands are parsed before general AI routing.
 
@@ -118,7 +118,7 @@ flowchart TD
     TW --> WH[FastAPI webhook]
     WH --> CMD[Commands and login verification]
     WH --> INT[Jev or Groq intent classification]
-    INT --> EXT[GLiNER2 or Groq extraction]
+    INT --> EXT[SIE Serverless, Groq, or local GLiNER2]
     CMD --> SVC[Validated backend services]
     EXT --> SVC
     UI[React dashboard] --> CACHE[TanStack Query]
@@ -134,13 +134,32 @@ flowchart TD
 The project is a modular monolith: WhatsApp and the dashboard share the same
 service layer and account-scoped database records.
 
+## Local GLiNER2 vs. SIE Serverless
+
+To deploy within a 512 MB free-tier container without multi-worker OOM crashes or a 21-second cold model load, transaction extraction was moved from in-process CPU GLiNER2 to **Superlinked Inference Engine (SIE) Serverless** (`fastino/gliner2-base-v1` via `output_schema`), with strict timeouts and Groq fallback.
+
+Measured on the same Docker host using `"Spent 250 INR on coffee yesterday"`:
+
+| Dimension | Local GLiNER2 (in-process) | SIE Serverless (`output_schema`) |
+| --- | --- | --- |
+| **Idle container RAM** | `1.219 GiB` (`28` PIDs) | **`70.5 MiB`** (`7` PIDs, **~94% / ~17.7× smaller**) |
+| **Boot disk read** | `1.38 GB` | **`6.85 MB`** |
+| **Container restart to `/health == 200`** | `20.96 s` (cached model) | `13.85 s` (`1.87 s` FastAPI + `11.30 s` remote DB init) |
+| **Warm extraction latency** | **`0.55 s – 0.68 s`** | `0.98 s – 1.31 s` (`2.02 s` from container) |
+| **Cold / tail latency spikes** | None per request after boot | Observed `6.31 s`, `14.59 s`, `20.96 s` |
+| **Concurrency** | Serialized by `_inference_lock` | Concurrent HTTP calls |
+| **Output fidelity** | Spans (`start`/`end`) + confidence scores | JSON fields in 1 call without spans or scores |
+
+**Trade-off summary:** Local GLiNER2 is ~2× faster and steadier once loaded, **but** its `1.22 GiB` footprint blocks small cloud instances and serializes requests. SIE drops idle RAM to `70.5 MiB` so the app runs cleanly on Render Free, while `SIE_TIMEOUT_SECONDS=4`, `SIE_MAX_RETRIES=1`, and `SIE_FALLBACK_TO_GROQ=true` keep webhook responses safely inside Twilio's ~15s timeout during serverless cold starts.
+
 ## Quick start: Docker
 
 ### Prerequisites
 
 - Git and Docker Desktop with Docker Compose.
 - PostgreSQL, such as a Supabase project, with a server-side connection URL.
-- A Groq API key for configured Groq paths.
+- A Superlinked Inference Engine (SIE) API key if using `EXTRACTION_PROVIDER=sie` (recommended for slim Docker deployments).
+- A Groq API key for configured Groq paths and SIE fallback.
 - A Twilio WhatsApp sandbox or configured sender for messaging and real sign-in.
 - A TypeSafe API key if using Jev.
 
@@ -168,11 +187,16 @@ Do this only on a fresh checkout; do not overwrite an existing configured file.
 | `GROQ_API_KEY` | Groq authentication; required by the current Settings schema. |
 | `INTENT_CLASSIFIER` | `jev` or `groq`. |
 | `TYPESAFE_API_KEY` | Required to use Jev; choose `groq` if not using Jev. |
-| `EXTRACTION_PROVIDER` | `gliner2` or `groq` for local Python startup; see the Compose override below. |
+| `EXTRACTION_PROVIDER` | `sie`, `groq`, or `gliner2` (`compose.yaml` overrides to `sie`). |
+| `SIE_API_KEY` | Superlinked Inference Engine API key for hosted GLiNER2 extraction. |
+| `SIE_TIMEOUT_SECONDS` | Per-attempt HTTP timeout for SIE (default `4` seconds). |
+| `SIE_MAX_RETRIES` | Retries on transient SIE timeouts/`429`/`5xx` (default `1`). |
+| `SIE_FALLBACK_TO_GROQ` | Fall back to Groq when SIE is unavailable or times out (default `true`). |
 | `TWILIO_ACCOUNT_SID` | Twilio account used for outbound messages and reminders. |
 | `TWILIO_AUTH_TOKEN` | Twilio authentication and incoming webhook signature validation. |
 | `TWILIO_WHATSAPP_FROM` | Your configured bot/sandbox sender, including the `whatsapp:` prefix. |
 | `TWILIO_WEBHOOK_URL` | Exact public HTTPS callback ending in `/webhook/whatsapp`. |
+| `TWILIO_SANDBOX_JOIN_CODE` | Optional Twilio Sandbox join code; when set, shows a Step 1 join card on the sign-in screen. |
 | `DASHBOARD_PUBLIC_URL` | Dashboard origin. Leave unset for inferred local development origin, or set the exact deployed HTTPS origin. |
 | `GROQ_VISION_MODEL` | Optional actual image-capable Groq model ID for receipt imports. |
 
@@ -192,16 +216,16 @@ Wait for **Application startup complete**, then open:
 - Health: **http://127.0.0.1:8000/health**
 - API documentation: **http://127.0.0.1:8000/docs**
 
-The Docker build compiles React and serves its assets through FastAPI. The first
-local-model startup downloads weights and can take longer. The named model-cache
-volume persists those downloads.
+The Docker build compiles React and serves its assets through FastAPI without
+installing PyTorch or local model weights by default (`INSTALL_LOCAL_GLINER2=false`).
 
-**Provider override:** the checked-in Compose file explicitly selects GLiNER2,
-allows model downloads, and disables Groq extraction fallback. Changing only
-`EXTRACTION_PROVIDER` in `.env` does not override that Compose setting. Edit the
-service's `environment` block if you intentionally want a different Docker provider.
+**Provider override:** the checked-in Compose file explicitly selects `sie`
+(`SIE_TIMEOUT_SECONDS=4`, `SIE_MAX_RETRIES=1`, `SIE_FALLBACK_TO_GROQ=true`).
+Changing only `EXTRACTION_PROVIDER` in `.env` does not override that Compose
+setting. To build with in-process local GLiNER2 instead, pass
+`--build-arg INSTALL_LOCAL_GLINER2=true` and update `compose.yaml`.
 
-To stop the app while retaining its named volume:
+To stop the container:
 
 ```bash
 docker compose down
@@ -256,9 +280,10 @@ cd backend
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Configure `backend/.env` first. The merged requirements include local-model
-packages. If you already have a configured environment, activate that environment
-instead of recreating it. Python settings resolve the backend `.env` by file path.
+Configure `backend/.env` first. `backend/requirements.txt` installs the slim
+runtime dependencies (Groq + SIE). If you also want in-process local GLiNER2
+extraction locally, install `torch` (CPU wheel) and `backend/requirements.local.txt`.
+Python settings resolve the backend `.env` by file path.
 
 ### Frontend
 
@@ -338,6 +363,7 @@ before upload. Re-uploading unchanged entries allows you to inspect duplicate fl
 │   ├── scripts/            Connection checks, migrations and regression suites
 │   ├── .env.example
 │   ├── requirements.txt
+│   ├── requirements.local.txt
 │   └── Dockerfile
 ├── assets/screenshots/      README screenshots with illustrative data
 ├── compose.yaml
@@ -351,6 +377,7 @@ With the backend environment activated, run from `backend/`:
 ```bash
 python scripts/smoke_test_backend.py
 python scripts/test_intent_classifier.py
+python scripts/test_sie_extractor.py
 python scripts/test_local_extractor.py
 ```
 
@@ -376,7 +403,7 @@ are claimed here.
 - CSVs need date, description, and amount or debit/credit columns. Include an explicit type/credit field for income; amount-only rows default to expenses.
 - Transaction text search currently filters the loaded page. CSV export supports date and currency filters.
 - The recurring worker runs with the application rather than a durable external queue. Reminders do not initiate bank payments.
-- Local model inference consumes CPU/RAM; one shared model serializes extraction. Additional API workers load additional model instances.
+- Hosted SIE Serverless extraction eliminates the `1.22 GiB` container memory footprint and local `_inference_lock` serialization, while trading in-process speed for occasional serverless cold-start spikes—mitigated via a `4s` HTTP timeout, `1` transient retry, and Groq fallback. Optional in-process GLiNER2 remains available for single-worker local runs.
 - Public deployment needs HTTPS, valid Twilio configuration, and a review of existing database permissions. The production privacy guard can stop startup when existing Supabase table access needs review.
 
 ## Further reading

@@ -210,6 +210,33 @@ class WebhookRegressionTests(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(db.query(ConversationState).count(), 0)
 
+    def test_query_or_command_during_pending_keeps_pending_expense(self):
+        self.seed(amount=Decimal("200"), purpose="lunch")
+        prompt = self.send_message("Spent ₹500", intent="transaction", items=[dict(ITEMS[0], amount=500, purpose=None)])
+        self.assertIn("What was the purpose?", prompt)
+
+        query_reply = self.send_message("how much did I spend today?", intent="today_total")
+        self.assertIn("INR 200.00", query_reply)
+        self.assertIn("INR 500.00", query_reply)
+        self.assertIn("cancel", query_reply)
+        self.assertEqual(self.count(), 1)
+
+        unknown_reply = self.send_message("hi", intent="unknown")
+        self.assertIn("INR 500.00", unknown_reply)
+        self.assertIn("cancel", unknown_reply)
+        self.assertEqual(self.count(), 1)
+
+        budget_reply = self.send_message("show my budgets")
+        self.assertIn("don't have any budgets", budget_reply)
+        self.assertIn("cancel", budget_reply)
+        self.assertEqual(self.count(), 1)
+
+        done_reply = self.send_message("coffee")
+        self.assertIn("INR 500.00 spent for coffee", done_reply)
+        self.assertEqual(self.count(), 2)
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ConversationState).count(), 0)
+
     def test_cancel_pending_entry(self):
         self.send_message("Spent ₹100", intent="transaction", items=[dict(ITEMS[0], amount=100, purpose=None)])
         self.assertIn("Cancelled", self.send_message("cancel"))

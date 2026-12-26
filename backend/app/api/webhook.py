@@ -26,6 +26,41 @@ from app.services.dashboard_auth_service import approve_login
 router = APIRouter()
 logger = logging.getLogger("uvicorn.error")
 
+_QUERY_OR_COMMAND_RE = re.compile(
+    r"(?:\?|"
+    r"^(?:how\s+(?:much|many)|what(?:'s|s|\s+is|\s+did|\s+have|\s+was|\s*$)|"
+    r"tell\s+me|show\s+(?:me\s+|my\s+|all\s+|the\s+)?(?:transactions?|expenses?|spending|income|summary|budgets?|total|recent)|"
+    r"list\s+(?:my\s+|all\s+)?(?:transactions?|expenses?|spending|income|budgets?)|"
+    r"give\s+(?:me\s+)?(?:my\s+|a\s+)?(?:summary|report|total|expenses?)|"
+    r"check\s+(?:my\s+|the\s+)?(?:spending|expenses?|income|budgets?|transactions?|balance|summary)|"
+    r"monthly\s+summary|recent\s+(?:transactions?|expenses?|entries)|"
+    r"undo|delete|remove|edit|change|update|cancel|help|hi|hello|hey|menu|commands?)\b|"
+    r"\b(?:did\s+i\s+(?:spend|earn)|have\s+i\s+(?:spent|earned)|total\s+(?:spending|spent|expenses?|income|earned)|"
+    r"(?:today|yesterday|this\s+week|this\s+month|last\s+month)(?:'s)?\s+(?:spending|spent|expenses?|income|transactions?))\b|"
+    r"(?:[₹$€£]|\b(?:spent|paid|received|earned)\b.*\d))",
+    re.I,
+)
+
+
+def _looks_like_query_or_command(text: str) -> bool:
+    return bool(_QUERY_OR_COMMAND_RE.search(text.strip()))
+
+
+def _pending_reminder(pending: Transaction) -> str:
+    return (
+        f"\n\nPending {pending.currency} {pending.amount:.2f} is still waiting for its purpose. "
+        "Reply with what it was for, or send 'cancel'."
+    )
+
+
+async def _resolve_query_reply(db: Session, user_id: str, body: str, intent: str) -> str | None:
+    category = None
+    if intent == "category_query":
+        category = await run_in_threadpool(extract_category_query, body)
+    elif intent == "category_list_query":
+        category = await run_in_threadpool(extract_category_list_query, body)
+    return query_reply(db, user_id, intent, category)
+
 
 def xml_reply(message: str) -> Response:
     response = MessagingResponse()
@@ -134,12 +169,30 @@ async def whatsapp_webhook(
             if reply is not None:
                 if changes_state and not commit_with_webhook_claim(db, From, MessageSid):
                     return xml_reply("That message was already processed.")
+                still_pending = get_pending(db, From)
+                if still_pending:
+                    reply += _pending_reminder(still_pending[0])
                 return xml_reply(reply)
 
         pending_data = get_pending(db, From)
         if pending_data:
             pending, field = pending_data
-            pending = Transaction.model_validate({**pending.model_dump(), field: Body.strip()})
+            stripped = Body.strip()
+            if not stripped:
+                return xml_reply("What was the purpose? Reply with a short description, or send 'cancel'.")
+            if _looks_like_query_or_command(stripped):
+                intent = await run_in_threadpool(detect_intent, stripped)
+                logger.info("Pending follow-up detected intent: %s", intent)
+                reply = await _resolve_query_reply(db, From, stripped, intent)
+                if reply is not None:
+                    return xml_reply(reply + _pending_reminder(pending))
+                if intent != "transaction" or re.search(r"\d", stripped):
+                    return xml_reply(
+                        f"I still have a pending {pending.transaction_type} of "
+                        f"{pending.currency} {pending.amount:.2f}. "
+                        "Reply with what it was for, or send 'cancel'."
+                    )
+            pending = Transaction.model_validate({**pending.model_dump(), field: stripped})
             missing = get_missing_fields(pending)
             if missing:
                 save_pending(db, From, pending, missing[0])
@@ -150,12 +203,7 @@ async def whatsapp_webhook(
 
         intent = await run_in_threadpool(detect_intent, Body)
         logger.info("Detected intent: %s", intent)
-        category = None
-        if intent == "category_query":
-            category = extract_category_query(Body)
-        elif intent == "category_list_query":
-            category = extract_category_list_query(Body)
-        reply = query_reply(db, From, intent, category)
+        reply = await _resolve_query_reply(db, From, Body, intent)
         if reply is not None:
             return xml_reply(reply)
         if intent != "transaction":
